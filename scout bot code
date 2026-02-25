@@ -1,0 +1,118 @@
+from curl_cffi import requests
+import pandas as pd
+from datetime import datetime
+import winsound
+import time
+import os
+from tqdm import tqdm
+
+# --- SETTINGS & CONFIG ---
+# Replace the URL below with your actual Discord Webhook URL
+WEBHOOK_URL = "PASTE_YOUR_DISCORD_WEBHOOK_HERE" 
+FILE_NAME = 'profit_scout.csv'
+BUDGET_MIN = 2.00
+BUDGET_MAX = 25.00
+MIN_PROFIT = 0.50
+MIN_STOCK = 50   # Filters out low-volume/manipulated items
+SCAN_DELAY = 600 # 10 minutes between scans
+
+print(f"--- 2026 ARBITRAGE SYSTEM ACTIVE (Target: ${BUDGET_MIN}-${BUDGET_MAX}) ---")
+
+def send_discord_alert(item_name, cost, profit, roi):
+    """Sends the top deal found to your Discord channel."""
+    if "PASTE_YOUR" in WEBHOOK_URL:
+        return # Skip if webhook isn't set
+        
+    payload = {
+        "content": "🔥 **NEW LIQUID DEAL FOUND** 🔥",
+        "embeds": [{
+            "title": item_name,
+            "color": 5814783,
+            "fields": [
+                {"name": "Cost", "value": cost, "inline": True},
+                {"name": "Net Profit", "value": profit, "inline": True},
+                {"name": "ROI", "value": f"{roi:.2f}%", "inline": True}
+            ],
+            "footer": {"text": "2026 Arbitrage Engine | Maryland Dev"},
+            "url": f"https://skinport.com/market?app_id=730&search={item_name.replace(' ', '+')}"
+        }]
+    }
+    try:
+        requests.post(WEBHOOK_URL, json=payload)
+    except Exception as e:
+        print(f"Discord Sync Error: {e}")
+
+def run_scout():
+    url = "https://api.skinport.com/v1/items?app_id=730&currency=USD&tradable=0"
+    
+    try:
+        # Using chrome120 impersonation to avoid bot detection
+        response = requests.get(url, impersonate="chrome120")
+        
+        if response.status_code == 200:
+            df = pd.DataFrame(response.json())
+            
+            # 1. PRICE SAFETY: Filter out manipulated items
+            df = df[df['suggested_price'] < (df['min_price'] * 2.5)]
+            
+            # 2. FEE CALCULATOR (15% Steam Tax)
+            df['buy_cost'] = df['min_price']
+            df['steam_payout'] = df['suggested_price'] * 0.85 
+            df['net_profit'] = df['steam_payout'] - df['buy_cost']
+            
+            # 3. ROI CALCULATION
+            df['ROI_pct'] = (df['net_profit'] / df['buy_cost']) * 100
+
+            # 4. LIQUIDITY FILTER (Targeting high-volume items)
+            liquids = ['Case', 'AK-47', 'AWP', 'M4A1', 'Glock', 'USP', 'Capsule', 'Package']
+            df['Liquid'] = df['market_hash_name'].apply(lambda x: 'YES' if any(k in x for k in liquids) else 'NO')
+
+            # 5. THE "GOLDEN" FILTER
+            refined = df[
+                (df['buy_cost'] >= BUDGET_MIN) & 
+                (df['buy_cost'] <= BUDGET_MAX) & 
+                (df['net_profit'] > MIN_PROFIT) &
+                (df['quantity'] >= MIN_STOCK) &
+                (df['Liquid'] == 'YES')
+            ].copy()
+            
+            if not refined.empty:
+                # Formatting for CSV/Display
+                refined['Cost_Str'] = refined['buy_cost'].map('${:,.2f}'.format)
+                refined['Profit_Str'] = refined['net_profit'].map('${:,.2f}'.format)
+                refined['Time'] = datetime.now().strftime("%H:%M")
+
+                # Prepare Final Export
+                cols = ['Liquid', 'market_hash_name', 'Cost_Str', 'Profit_Str', 'quantity', 'Time']
+                final_output = refined[cols].rename(columns={'market_hash_name': 'Item', 'quantity': 'Stock'})
+
+                # Save to CSV (Keep top 50 recent deals)
+                if os.path.exists(FILE_NAME):
+                    old_df = pd.read_csv(FILE_NAME)
+                    combined = pd.concat([final_output, old_df], ignore_index=True).head(50)
+                else:
+                    combined = final_output
+                
+                combined.to_csv(FILE_NAME, index=False)
+                
+                # Notifications
+                winsound.Beep(1500, 500) 
+                top_item = refined.iloc[0]
+                send_discord_alert(top_item['market_hash_name'], top_item['Cost_Str'], top_item['Profit_Str'], top_item['ROI_pct'])
+                
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] 🔥 {len(refined)} DEALS ADDED.")
+            else:
+                print(f"[{datetime.now().strftime('%H:%M:%S')}] Scanning... no safe deals found.")
+        else:
+            print(f"API Error: {response.status_code}")
+                
+    except Exception as e:
+        print(f"System Offline: {e}")
+
+# --- THE MAIN LOOP ---
+if __name__ == "__main__":
+    while True:
+        run_scout()
+        # Visual cooldown timer
+        for _ in tqdm(range(SCAN_DELAY), desc="Cooldown", unit="s", bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt}"):
+            time.sleep(1)
